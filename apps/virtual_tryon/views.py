@@ -10,7 +10,7 @@ from apps.catalog.models import Product, ProductVariant
 
 from .models import TryOnJob
 from .serializers import TryOnJobCreateSerializer, TryOnJobSerializer, TryOnResultSerializer
-from .services import execute_tryon_job
+from .services import convert_tryon_result_to_3d, execute_tryon_job
 
 
 class TryOnJobListCreateView(APIView):
@@ -105,3 +105,26 @@ class TryOnJobCancelView(APIView):
         job.status = TryOnJob.Status.CANCELLED
         job.save(update_fields=["status", "updated_at"])
         return Response(TryOnJobSerializer(job).data)
+
+
+class TryOnJobTo3DView(APIView):
+    """POST /v1/try-on/jobs/{id}/to-3d — convert a completed 2D try-on result into a 3D .glb mesh."""
+
+    def post(self, request, pk):
+        job = get_object_or_404(TryOnJob.objects.select_related("result"), pk=pk, tenant=request.tenant)
+        if job.status != TryOnJob.Status.COMPLETED or not hasattr(job, "result"):
+            return Response(
+                {"detail": f"Result not ready (status: {job.status})."},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        force = bool(request.data.get("force", False))
+        try:
+            result = convert_tryon_result_to_3d(job, force=force)
+        except Exception as exc:
+            return Response(
+                {"detail": f"3D conversion failed: {exc}"},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+
+        return Response(TryOnResultSerializer(result).data, status=status.HTTP_200_OK)

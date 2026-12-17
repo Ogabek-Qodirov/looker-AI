@@ -72,6 +72,7 @@ def upsert_product(tenant, data: dict) -> tuple[Product, bool]:
         "price": data.get("price", 0),
         "currency": data.get("currency", "UZS"),
         "is_active": data.get("is_active", True),
+        "model_3d_url": data.get("model_3d_url", ""),
         "metadata": data.get("metadata", {}),
     }
 
@@ -93,6 +94,7 @@ def upsert_product(tenant, data: dict) -> tuple[Product, bool]:
                     "price": v.get("price"),
                     "stock_quantity": v.get("stock_quantity", 0),
                     "is_active": v.get("is_active", True),
+                    "model_3d_url": v.get("model_3d_url", ""),
                 },
             )
 

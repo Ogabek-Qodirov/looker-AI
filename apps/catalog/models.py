@@ -1,6 +1,9 @@
+from django.core.validators import FileExtensionValidator
 from django.db import models
 
 from common.models import BaseModel
+
+_MODEL_3D_VALIDATORS = [FileExtensionValidator(allowed_extensions=["glb", "gltf"])]
 
 
 class ProductCategory(BaseModel):
@@ -34,6 +37,10 @@ class Product(BaseModel):
     price = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     currency = models.CharField(max_length=3, default="UZS")
     is_active = models.BooleanField(default=True)
+    model_3d_url = models.URLField(max_length=1000, blank=True)
+    model_3d = models.FileField(
+        upload_to="catalog/3d_models/", blank=True, null=True, validators=_MODEL_3D_VALIDATORS
+    )
     metadata = models.JSONField(default=dict, blank=True)
 
     class Meta:
@@ -64,6 +71,10 @@ class ProductVariant(BaseModel):
     price = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
     stock_quantity = models.PositiveIntegerField(default=0)
     is_active = models.BooleanField(default=True)
+    model_3d_url = models.URLField(max_length=1000, blank=True)
+    model_3d = models.FileField(
+        upload_to="catalog/3d_models/", blank=True, null=True, validators=_MODEL_3D_VALIDATORS
+    )
 
     class Meta:
         constraints = [

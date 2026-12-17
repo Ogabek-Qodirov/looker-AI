@@ -105,7 +105,17 @@ def test_tryon_requires_consent(settings, tmp_path):
 
 def test_demo_and_docs_pages_load():
     c = APIClient()
-    assert c.get("/").status_code == 200
+    r_demo = c.get("/")
+    assert r_demo.status_code == 200
+    body = r_demo.content.decode("utf-8")
+    assert "<model-viewer" in body
+    assert "3D Kiyim Ko‘rish (360°)" in body
+    assert "3D modelga aylantirish" in body
+    assert "active3DModelUrl" in body
+    assert "Developer Mode / API" in body
+    assert "addProductModal" in body
+    assert "compareRange" in body
+    assert "downloadTryOnResult" in body
     assert c.get("/docs/").status_code == 200
 
 
@@ -171,3 +181,114 @@ def test_gemini_provider_with_mocked_http(settings, tmp_path, monkeypatch):
     assert r_job.status_code == 201
     assert r_job.data["status"] == "completed"
     assert AIModelRun.objects.filter(job_id=r_job.data["id"], provider="gemini").exists()
+
+
+def test_tryon_to_3d_conversion_and_isolation(settings, tmp_path, monkeypatch):
+    from django.core.files.base import ContentFile
+    from django.core.files.storage import default_storage
+    from apps.ai_gateway.img_to_3d import ImageTo3DOutput
+
+    settings.MEDIA_ROOT = tmp_path
+    tenant, client = make_client("alpha")
+    _, client_b = make_client("beta")
+
+    r_user = client.post(
+        "/v1/users/identify",
+        {"external_user_id": "u3d", "consents": ["virtual_tryon"]},
+        format="json",
+    )
+    photo = SimpleUploadedFile("person.png", PNG_1X1, content_type="image/png")
+    r_media = client.post("/v1/media/upload", {"file": photo, "purpose": "avatar"}, format="multipart")
+    r_prod = client.post(
+        "/v1/products",
+        {"external_product_id": "tee-3d-conv", "name": "Tee", "category": "t-shirt"},
+        format="json",
+    )
+    r_job = client.post(
+        "/v1/try-on/jobs",
+        {
+            "user_id": r_user.data["user_id"],
+            "input_storage_key": r_media.data["storage_key"],
+            "product_id": r_prod.data["id"],
+        },
+        format="json",
+    )
+    assert r_job.status_code == 201
+    assert r_job.data["result"]["model_3d_url"] == ""
+    job_id = r_job.data["id"]
+
+    calls = []
+
+    def fake_generate_3d(tenant_id, job_id, image_storage_key):
+        calls.append((tenant_id, job_id, image_storage_key))
+        saved_key = default_storage.save(
+            f"tenants/{tenant_id}/tryon_3d/{job_id}.glb",
+            ContentFile(b"glTF\x02\x00\x00\x00"),
+        )
+        return ImageTo3DOutput(
+            model_3d_storage_key=saved_key,
+            provider="instantmesh",
+            model_name="TencentARC/InstantMesh",
+            latency_ms=123,
+        )
+
+    monkeypatch.setattr("apps.virtual_tryon.services.generate_3d_from_tryon_image", fake_generate_3d)
+
+    r_3d = client.post(f"/v1/try-on/jobs/{job_id}/to-3d", {}, format="json")
+    assert r_3d.status_code == 200
+    assert r_3d.data["model_3d_storage_key"].endswith(".glb")
+    assert r_3d.data["model_3d_url"].endswith(".glb")
+    assert len(calls) == 1
+    assert AIModelRun.objects.filter(job_id=job_id, provider="instantmesh", status="completed").exists()
+
+    # Subsequent call reuses existing stored .glb without re-invoking the HF Space
+    r_3d_cached = client.post(f"/v1/try-on/jobs/{job_id}/to-3d", {}, format="json")
+    assert r_3d_cached.status_code == 200
+    assert len(calls) == 1
+
+    # Tenant B cannot trigger 3D conversion for Tenant A's job
+    assert client_b.post(f"/v1/try-on/jobs/{job_id}/to-3d", {}, format="json").status_code == 404
+
+
+def test_img_to_3d_falls_back_on_zerogpu_quota_exceeded(settings, tmp_path, monkeypatch):
+    import sys
+    import types
+    from django.core.files.base import ContentFile
+    from django.core.files.storage import default_storage
+    from apps.ai_gateway.img_to_3d import generate_3d_from_tryon_image
+
+    settings.MEDIA_ROOT = tmp_path
+    settings.HF_TOKEN = "hf_test_token"
+    img_key = default_storage.save("tenants/t1/tryon_result/j1.png", ContentFile(PNG_1X1))
+
+    out_glb = tmp_path / "fallback_mesh.glb"
+    out_glb.write_bytes(b"glTF\x02\x00\x00\x00")
+
+    attempted_spaces = []
+    tokens_seen = []
+
+    class FakeClient:
+        def __init__(self, space_id, token=None, verbose=False, httpx_kwargs=None):
+            self.space_id = space_id
+            attempted_spaces.append(space_id)
+            tokens_seen.append(token)
+
+        def predict(self, *args, api_name=None, **kwargs):
+            if self.space_id == "TencentARC/InstantMesh" and api_name == "/generate_mvs":
+                raise RuntimeError("You have exceeded your ZeroGPU quota.")
+            if self.space_id == "TencentARC/InstantMesh" and api_name == "/preprocess":
+                return {"path": str(tmp_path / "pre.png")}
+            if self.space_id == "tencent/Hunyuan3D-2" and api_name == "/generation_all":
+                return (str(out_glb), str(out_glb), "<html/>", {}, 1234)
+            raise AssertionError(f"Unexpected call: {self.space_id} {api_name}")
+
+    (tmp_path / "pre.png").write_bytes(PNG_1X1)
+    fake_gradio = types.SimpleNamespace(Client=FakeClient, handle_file=lambda p: p)
+    monkeypatch.setitem(sys.modules, "gradio_client", fake_gradio)
+
+    out = generate_3d_from_tryon_image("t1", "j1", img_key)
+    assert attempted_spaces == ["TencentARC/InstantMesh", "tencent/Hunyuan3D-2"]
+    assert tokens_seen == ["hf_test_token", "hf_test_token"]
+    assert out.provider == "hunyuan3d"
+    assert out.model_name == "tencent/Hunyuan3D-2"
+    assert default_storage.exists(out.model_3d_storage_key)

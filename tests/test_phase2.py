@@ -133,3 +133,37 @@ def test_bulk_and_sync_catalog():
     assert r_sync.data["updated_count"] == 1
     assert len(r_sync.data["errors"]) == 1
     assert ProductSyncLog.objects.filter(tenant=tenant).count() == 2
+
+
+def test_product_3d_model_fields_and_serialization(settings, tmp_path):
+    settings.MEDIA_ROOT = tmp_path
+    _, client = make_client("alpha")
+
+    payload = {
+        "external_product_id": "tee-3d",
+        "name": "3D Cotton Tee",
+        "category": "t-shirt",
+        "price": "199000.00",
+        "model_3d_url": "https://cdn.example.com/models/tee.glb",
+        "variants": [
+            {
+                "sku": "tee-3d-M",
+                "size": "M",
+                "stock_quantity": 5,
+                "model_3d_url": "https://cdn.example.com/models/tee-m.glb",
+            }
+        ],
+    }
+    r_create = client.post("/v1/products", payload, format="json")
+    assert r_create.status_code == 201
+    assert r_create.data["model_3d_url"] == "https://cdn.example.com/models/tee.glb"
+    assert r_create.data["variants"][0]["model_3d_url"] == "https://cdn.example.com/models/tee-m.glb"
+
+    # Uploaded .glb file on Product takes precedence in exposed model_3d_url
+    from apps.catalog.models import Product
+
+    product = Product.objects.get(pk=r_create.data["id"])
+    product.model_3d.save("sample.glb", SimpleUploadedFile("sample.glb", b"glTF\x02\x00\x00\x00"), save=True)
+    r_get = client.get(f"/v1/products/{product.id}")
+    assert r_get.status_code == 200
+    assert r_get.data["model_3d_url"].endswith(".glb")

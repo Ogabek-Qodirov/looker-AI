@@ -40,6 +40,7 @@ class TryOnResult(BaseModel):
 
     job = models.OneToOneField(TryOnJob, on_delete=models.CASCADE, related_name="result")
     result_storage_key = models.CharField(max_length=512)
+    model_3d_storage_key = models.CharField(max_length=512, blank=True)
     quality_score = models.FloatField(default=1.0)
 
 

@@ -1,6 +1,8 @@
+from django.core.files.storage import default_storage
 from django.utils import timezone
 
 from apps.ai_gateway.base import TryOnRequest
+from apps.ai_gateway.img_to_3d import generate_3d_from_tryon_image
 from apps.ai_gateway.registry import get_tryon_provider
 
 from .models import AIModelRun, TryOnJob, TryOnResult
@@ -83,3 +85,32 @@ def execute_tryon_job(job_id) -> TryOnJob:
         job.save(update_fields=["status", "error_message", "updated_at"])
 
     return job
+
+
+def convert_tryon_result_to_3d(job: TryOnJob, *, force: bool = False) -> TryOnResult:
+    """Generate and persist a .glb 3D mesh from an existing completed TryOnResult."""
+    result = job.result
+    if (
+        not force
+        and result.model_3d_storage_key
+        and default_storage.exists(result.model_3d_storage_key)
+    ):
+        return result
+
+    output = generate_3d_from_tryon_image(
+        tenant_id=str(job.tenant_id),
+        job_id=str(job.id),
+        image_storage_key=result.result_storage_key,
+    )
+    result.model_3d_storage_key = output.model_3d_storage_key
+    result.save(update_fields=["model_3d_storage_key", "updated_at"])
+
+    AIModelRun.objects.create(
+        job=job,
+        provider=output.provider,
+        model_name=output.model_name,
+        latency_ms=output.latency_ms,
+        cost_usd=0,
+        status="completed",
+    )
+    return result

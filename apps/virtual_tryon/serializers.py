@@ -25,13 +25,24 @@ class TryOnJobCreateSerializer(serializers.Serializer):
 
 class TryOnResultSerializer(serializers.ModelSerializer):
     image_url = serializers.SerializerMethodField()
+    model_3d_url = serializers.SerializerMethodField()
 
     class Meta:
         model = TryOnResult
-        fields = ("result_storage_key", "image_url", "quality_score", "created_at")
+        fields = (
+            "result_storage_key",
+            "image_url",
+            "model_3d_storage_key",
+            "model_3d_url",
+            "quality_score",
+            "created_at",
+        )
 
     def get_image_url(self, obj):
         return get_media_url(obj.result_storage_key)
+
+    def get_model_3d_url(self, obj):
+        return get_media_url(obj.model_3d_storage_key) if obj.model_3d_storage_key else ""
 
 
 class TryOnJobSerializer(serializers.ModelSerializer):
